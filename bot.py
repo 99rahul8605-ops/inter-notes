@@ -1194,7 +1194,7 @@ async def on_start(event):
         "📚 **CA Notes Search Bot**\n"
         "Channel ke notes turant search karein aur access karein.\n\n"
         "**Kaise use karein:**\n"
-        "• `/find <topic>` — e.g. `/find costing ch 5 marginal costing`\n"
+        "• `/find <topic>` ya bina slash ke `find <topic>` — e.g. `find costing ch 5 marginal costing`\n"
         "• Inline mode: `@yourbotname <topic>` (kisi bhi chat me)"
     )
     if event.is_private:
@@ -1217,31 +1217,64 @@ async def on_start(event):
     await event.respond(text, link_preview=False)
 
 
-@bot.on(events.NewMessage(pattern=r"^/find(@\w+)?\s+(.+)"))
+# "/find query" aur bina slash ka "find query" — dono chalenge, lekin "find"
+# message ke SHURU me hona chahiye (beech me nahi). Group me koi dusra bot
+# "/" wale saare commands delete kar deta hai, isliye "find ..." bhi support
+# hai. NOTE: bina "/" wale messages group me tabhi milte hain jab bot group
+# me ADMIN ho ya BotFather me /setprivacy -> Disable ho.
+FIND_PATTERN = re.compile(r"^\s*/?find(?:@\w+)?\s+(.+)", re.IGNORECASE | re.DOTALL)
+
+
+def _find_query(text):
+    """Message 'find ...' / '/find ...' se shuru ho to query return kare."""
+    m = FIND_PATTERN.match(text or "")
+    return m.group(1).strip() if m else None
+
+
+@bot.on(events.NewMessage(
+    func=lambda e: not e.out and _find_query(e.raw_text) is not None
+))
 async def on_find(event):
     # DM me bot hamesha kaam karega. GROUP_ID sirf groups ke liye restrict
     # karta hai (agar set hai to bot un dusre groups me chup rahega,
     # lekin private chat kabhi block nahi hogi).
     if GROUP_ID and not event.is_private and event.chat_id != int(GROUP_ID):
         return
-    if not _check_rate_limit(event.sender_id):
-        await _rate_limit_notice(event.respond, event.sender_id)
+    # Dusra bot ye message delete kar de to bhi kaam chale — isliye saari
+    # zaroori values PEHLE hi nikaal lo (delete ke baad event se fetch na ho)
+    chat_id = event.chat_id
+    sender_id = event.sender_id
+    query = _find_query(event.raw_text)
+    if not query:
         return
-    query = event.pattern_match.group(2).strip()
-    await _track_user(event, "search")
-    async with bot.action(event.chat_id, "typing"):
-        await reply_search(event.chat_id, query, event.sender_id)
+    if not _check_rate_limit(sender_id):
+        try:
+            await _rate_limit_notice(
+                lambda text, **kw: bot.send_message(chat_id, text, **kw), sender_id
+            )
+        except Exception:
+            pass
+        return
+    try:
+        await _track_user(event, "search")
+    except Exception:
+        pass  # message delete ho chuka ho to bhi search nahi rukna chahiye
+    async with bot.action(chat_id, "typing"):
+        await reply_search(chat_id, query, sender_id)
 
 
 @bot.on(events.NewMessage(
     func=lambda e: e.is_private and not e.out and bool((e.raw_text or "").strip())
     and not e.raw_text.strip().startswith("/")
+    and _find_query(e.raw_text) is None
 ))
 async def on_dm_plain_text(event):
     """DM me user seedha query type kare (bina /find likhe) to bhi search
     ho jaye — groups me ye kaam nahi karta (wahan spam ho jayega),
     isliye sirf private chat tak limited hai. `not e.out` zaroori hai
-    warna bot apne hi bheje results ko naye query samajh ke loop kar dega."""
+    warna bot apne hi bheje results ko naye query samajh ke loop kar dega.
+    (`find ...` se shuru messages upar on_find handle karta hai — double
+    result na aaye isliye yahan skip.)"""
     # Agar admin ne `/settings` se koi setting edit karne ke liye tap kiya
     # tha, to ye agla message uska naya value hai — search mat karo.
     pending_key = _pending_setting_edit.get(event.sender_id)
